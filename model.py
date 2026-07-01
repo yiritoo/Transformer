@@ -110,4 +110,58 @@ class ResidualConnection(nn.Module):
     def forward(self, x, sublayer):
         return self.layer_norm(x + self.dropout(sublayer(x)))
     
+class EncoderBlock(nn.Module):
+    def __init__(self, d_model: int, h: int, d_ff: int, dropout: float):
+        super().__init__()
+        self.self_attention = MultiHeadAttention(d_model, h, dropout)
+        self.feed_forward = FeedForward(d_model, d_ff, dropout)
+        self.residual_connections = nn.ModuleList([ResidualConnection(dropout) for _ in range(2)])
+
+    def forward(self, x, mask):
+        x = self.residual_connections[0](x, lambda x: self.self_attention(x, x, x, mask))
+        x = self.residual_connections[1](x, self.feed_forward)
+        return x
     
+class Encoder(nn.Module):
+    def __init__(self,layers: nn.ModuleList):
+        super().__init__()
+        self.layers = layers
+        self.norm = LayerNorm()
+    
+    def forward (self, x, mask):
+        for layer in self.layers:
+            x = layer(x, mask)
+        return self.norm(x)  
+    
+class DecoderBlock(nn.Module):
+    def __init__(self, d_model: int, h: int, d_ff: int, dropout: float):
+        super().__init__()
+        self.self_attention = MultiHeadAttention(d_model, h, dropout)
+        self.encoder_decoder_attention = MultiHeadAttention(d_model, h, dropout)
+        self.feed_forward = FeedForward(d_model, d_ff, dropout)
+        self.residual_connections = nn.ModuleList([ResidualConnection(dropout) for _ in range(3)])
+
+    def forward(self, x, encoder_output, src_mask, tgt_mask):
+        x = self.residual_connections[0](x, lambda x: self.self_attention(x, x, x, tgt_mask))
+        x = self.residual_connections[1](x, lambda x: self.encoder_decoder_attention(x, encoder_output, encoder_output, src_mask))
+        x = self.residual_connections[2](x, self.feed_forward)
+        return x
+    
+class Decoder(nn.Module):
+    def __init__(self, layers: nn.ModuleList):
+        super().__init__()
+        self.layers = layers
+        self.norm = LayerNorm()
+
+    def forward(self, x, encoder_output, src_mask, tgt_mask):
+        for layer in self.layers:
+            x = layer(x, encoder_output, src_mask, tgt_mask)
+        return self.norm(x)
+    
+class ProjectionLayer(nn.Module):
+    def __init__(self, d_model: int, vocab_size: int):
+        super().__init__()
+        self.linear = nn.Linear(d_model, vocab_size)
+
+    def forward(self, x):
+        return torch.log_softmax(self.linear(x), dim=-1)
