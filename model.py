@@ -18,15 +18,15 @@ class PositionalEncoding(nn.Module):
         self.max_len = max_len
         self.dropout = nn.Dropout(torch.dropout)
 
-    pe = torch.zeros(max_len, d_model) # matrix of shape (max_len, d_model)
-    position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1) # vector of shape (max_len, 1)
-    div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-torch.log(torch.tensor(10000.0)) / d_model))
+        pe = torch.zeros(max_len, d_model) # matrix of shape (max_len, d_model)
+        position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1) # vector of shape (max_len, 1)
+        div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-torch.log(torch.tensor(10000.0)) / d_model))
 
-    pe [:, 0::2] = torch.sin(position * div_term) # apply sin to even indices in the array
-    pe[:, 1::2] = torch.cos(position * div_term) # apply cos
+        pe [:, 0::2] = torch.sin(position * div_term) # apply sin to even indices in the array
+        pe[:, 1::2] = torch.cos(position * div_term) # apply cos
 
-    pe = pe.unsqueeze(0) # (1, max_len, d_model)
-    self.register_buffer('pe', pe)
+        pe = pe.unsqueeze(0)
+        self.register_buffer('pe', pe)
 
     def forward(self, x):
         x = x + self.pe[:, :x.size(1), :].requires_grad_(False) # add positional encoding to input embeddings
@@ -76,9 +76,10 @@ class MultiHeadAttention(nn.Module):
         self.out_linear = nn.Linear(d_model, d_model) #wo
 
     @staticmethod
-    def attention(query, key, value, mask, dropout: nn.dropout):
+    def attention(query, key, value, mask, dropout: nn.Dropout):
         d_k = query.size(-1)
-        attention_scores = (query @ key.transpose(-2, -1)) / torch.sqrt(torch.tensor(d_k, dtype=torch.float32))
+        attention_scores = (query @ key.transpose(-2, -1)) / (d_k ** 0.5)
+        
         if mask is not None:
             attention_scores.masked_fill_(mask == 0, -1e9)
         attention_scores = attention_scores.softmax(dim=-1)
@@ -102,10 +103,10 @@ class MultiHeadAttention(nn.Module):
         return self.out_linear(x)
     
 class ResidualConnection(nn.Module):
-    def __init__(self, dropout: float):
+    def __init__(self, d_model: int, dropout: float):
         super().__init__()
         self.dropout = nn.Dropout(dropout)
-        self.layer_norm = LayerNorm()
+        self.layer_norm = LayerNorm(d_model)
 
     def forward(self, x, sublayer):
         return self.layer_norm(x + self.dropout(sublayer(x)))
@@ -115,7 +116,9 @@ class EncoderBlock(nn.Module):
         super().__init__()
         self.self_attention = MultiHeadAttention(d_model, h, dropout)
         self.feed_forward = FeedForward(d_model, d_ff, dropout)
-        self.residual_connections = nn.ModuleList([ResidualConnection(dropout) for _ in range(2)])
+        self.residual_connections = nn.ModuleList([
+            ResidualConnection(d_model, dropout) for _ in range(2)
+        ])
 
     def forward(self, x, mask):
         x = self.residual_connections[0](x, lambda x: self.self_attention(x, x, x, mask))
@@ -123,15 +126,15 @@ class EncoderBlock(nn.Module):
         return x
     
 class Encoder(nn.Module):
-    def __init__(self,layers: nn.ModuleList):
+    def __init__(self, d_model: int, layers: nn.ModuleList):
         super().__init__()
         self.layers = layers
-        self.norm = LayerNorm()
+        self.norm = LayerNorm(d_model)
     
-    def forward (self, x, mask):
+    def forward(self, x, mask):
         for layer in self.layers:
             x = layer(x, mask)
-        return self.norm(x)  
+        return self.norm(x)
     
 class DecoderBlock(nn.Module):
     def __init__(self, d_model: int, h: int, d_ff: int, dropout: float):
@@ -139,7 +142,9 @@ class DecoderBlock(nn.Module):
         self.self_attention = MultiHeadAttention(d_model, h, dropout)
         self.encoder_decoder_attention = MultiHeadAttention(d_model, h, dropout)
         self.feed_forward = FeedForward(d_model, d_ff, dropout)
-        self.residual_connections = nn.ModuleList([ResidualConnection(dropout) for _ in range(3)])
+        self.residual_connections = nn.ModuleList([
+            ResidualConnection(d_model, dropout) for _ in range(3)
+        ])
 
     def forward(self, x, encoder_output, src_mask, tgt_mask):
         x = self.residual_connections[0](x, lambda x: self.self_attention(x, x, x, tgt_mask))
@@ -148,10 +153,10 @@ class DecoderBlock(nn.Module):
         return x
     
 class Decoder(nn.Module):
-    def __init__(self, layers: nn.ModuleList):
+    def __init__(self, d_model: int, layers: nn.ModuleList):
         super().__init__()
         self.layers = layers
-        self.norm = LayerNorm()
+        self.norm = LayerNorm(d_model)
 
     def forward(self, x, encoder_output, src_mask, tgt_mask):
         for layer in self.layers:
@@ -165,3 +170,61 @@ class ProjectionLayer(nn.Module):
 
     def forward(self, x):
         return torch.log_softmax(self.linear(x), dim=-1)
+
+class Transformer(nn.Module):
+    def __init__(self, encoder: Encoder, decoder: Decoder, src_embed: InputEmbedding, tgt_embed: InputEmbedding, positional_encoding: PositionalEncoding, projection_layer: ProjectionLayer):
+        super().__init__()
+        self.encoder = encoder
+        self.decoder = decoder
+        self.src_embed = src_embed
+        self.tgt_embed = tgt_embed
+        self.positional_encoding = positional_encoding
+        self.projection_layer = projection_layer
+
+    def encode(self, src, src_mask):
+        src = self.src_embed(src)
+        src = self.positional_encoding(src)
+        return self.encoder(src, src_mask)
+    
+    def decode(self, tgt, encoder_output, src_mask, tgt_mask):
+        tgt = self.tgt_embed(tgt)
+        tgt = self.positional_encoding(tgt)
+        return self.decoder(tgt, encoder_output, src_mask, tgt_mask)
+    
+    def project(self, x):
+        return self.projection_layer(x)
+    
+def build_transformer(src_vocab_size: int, tgt_vocab_size: int, src_seq_len: int, tgt_seq_len: int, d_model: int = 512, N: int = 6, h: int = 8, d_ff: int = 2048, dropout: float = 0.1):
+    # Creating layers
+    src_embed = InputEmbedding(d_model, src_vocab_size)
+    tgt_embed = InputEmbedding(d_model, tgt_vocab_size)
+    positional_encoding = PositionalEncoding(d_model, max_len=max(src_seq_len, tgt_seq_len))
+    
+    # Encoder blocks
+    encoder_blocks = []
+    for _ in range(N):
+        encoder_block = EncoderBlock(d_model, h, d_ff, dropout)
+        encoder_blocks.append(encoder_block)
+    
+    # Decoder blocks
+    decoder_blocks = []
+    for _ in range(N):
+        decoder_block = DecoderBlock(d_model, h, d_ff, dropout)
+        decoder_blocks.append(decoder_block)
+
+    # Creating encoder and decoder
+    encoder = Encoder(nn.ModuleList(encoder_blocks))
+    decoder = Decoder(nn.ModuleList(decoder_blocks))
+
+    # Creating projection layer
+    projection_layer = ProjectionLayer(d_model, tgt_vocab_size)
+
+    # Creating the transformer model
+    transformer = Transformer(encoder, decoder, src_embed, tgt_embed, positional_encoding, projection_layer)
+
+    # initializing parameters
+    for p in transformer.parameters():
+        if p.dim() > 1:
+            nn.init.xavier_uniform_(p)
+
+    return transformer
