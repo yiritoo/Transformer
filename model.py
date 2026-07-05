@@ -12,17 +12,17 @@ class InputEmbedding(nn.Module):
         return self.embedding(x) * (self.d_model ** 0.5)
     
 class PositionalEncoding(nn.Module):
-    def __init__(self, d_model: int, max_len: int = 5000):
+    def __init__(self, d_model: int, max_len: int = 5000, dropout: float = 0.1):
         super().__init__()
         self.d_model = d_model
         self.max_len = max_len
-        self.dropout = nn.Dropout(torch.dropout)
+        self.dropout = nn.Dropout(dropout)
 
         pe = torch.zeros(max_len, d_model) # matrix of shape (max_len, d_model)
         position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1) # vector of shape (max_len, 1)
         div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-torch.log(torch.tensor(10000.0)) / d_model))
 
-        pe [:, 0::2] = torch.sin(position * div_term) # apply sin to even indices in the array
+        pe[:, 0::2] = torch.sin(position * div_term) # apply sin to even indices in the array
         pe[:, 1::2] = torch.cos(position * div_term) # apply cos
 
         pe = pe.unsqueeze(0)
@@ -79,7 +79,7 @@ class MultiHeadAttention(nn.Module):
     def attention(query, key, value, mask, dropout: nn.Dropout):
         d_k = query.size(-1)
         attention_scores = (query @ key.transpose(-2, -1)) / (d_k ** 0.5)
-        
+
         if mask is not None:
             attention_scores.masked_fill_(mask == 0, -1e9)
         attention_scores = attention_scores.softmax(dim=-1)
@@ -198,7 +198,11 @@ def build_transformer(src_vocab_size: int, tgt_vocab_size: int, src_seq_len: int
     # Creating layers
     src_embed = InputEmbedding(d_model, src_vocab_size)
     tgt_embed = InputEmbedding(d_model, tgt_vocab_size)
-    positional_encoding = PositionalEncoding(d_model, max_len=max(src_seq_len, tgt_seq_len))
+    positional_encoding = PositionalEncoding(
+        d_model,
+        max_len=max(src_seq_len, tgt_seq_len),
+        dropout=dropout
+    )
     
     # Encoder blocks
     encoder_blocks = []
@@ -213,8 +217,8 @@ def build_transformer(src_vocab_size: int, tgt_vocab_size: int, src_seq_len: int
         decoder_blocks.append(decoder_block)
 
     # Creating encoder and decoder
-    encoder = Encoder(nn.ModuleList(encoder_blocks))
-    decoder = Decoder(nn.ModuleList(decoder_blocks))
+    encoder = Encoder(d_model, nn.ModuleList(encoder_blocks))
+    decoder = Decoder(d_model, nn.ModuleList(decoder_blocks))
 
     # Creating projection layer
     projection_layer = ProjectionLayer(d_model, tgt_vocab_size)
